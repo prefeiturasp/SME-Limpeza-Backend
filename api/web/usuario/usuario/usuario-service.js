@@ -95,7 +95,6 @@ async function exportar(req, res) {
     return await ctrl.gerarRetornoErro(res, err);
   }
 }
-
 async function importar(req, res) {
 
   if (!['sme', 'dre', 'ps'].includes(req.userData.origem.codigo)) {
@@ -134,6 +133,8 @@ async function importar(req, res) {
     const usuariosComVinculo = await dao.buscarEmailsComVinculoContrato(emailsPlanilha);
     const emailsComVinculoSet = new Set((usuariosComVinculo || []).map(u => String(u.email).trim().toLowerCase()));
 
+    const idsUesSet = new Set();
+
     for (const usuario of usuarioList) {
 
       if (!usuario.nome || !usuario.email) {
@@ -141,13 +142,11 @@ async function importar(req, res) {
         usuario.mensagemResultado = `${!usuario.nome ? 'Nome' : 'E-mail'} ausente.`;
         continue;
       }
+
       usuario.email = String(usuario.email).trim().toLowerCase();
-      usuario.idOrigem = parseInt(usuario.id_origem);
-      if (![
-        UsuarioOrigemConstants.SME,
-        UsuarioOrigemConstants.DRE,
-        UsuarioOrigemConstants.UE
-      ].includes(usuario.idOrigem)) {
+      usuario.idOrigem = parseInt(usuario.id_origem, 10);
+
+      if (![UsuarioOrigemConstants.SME, UsuarioOrigemConstants.DRE, UsuarioOrigemConstants.UE].includes(usuario.idOrigem)) {
         usuario.classeResultado = 'danger';
         usuario.mensagemResultado = `Origem inválida.`;
         continue;
@@ -158,7 +157,6 @@ async function importar(req, res) {
       }
 
       if (usuario.idOrigem === UsuarioOrigemConstants.DRE) {
-
         const diretoriaRegional = await diretoriaRegionalDao.buscarPorDescricaoAndAtivo(usuario.origem_chave);
         if (diretoriaRegional) {
           usuario.idOrigemDetalhe = diretoriaRegional.id;
@@ -169,15 +167,19 @@ async function importar(req, res) {
         }
         usuario.idUsuarioCargo = UsuarioCargoConstants.GESTOR_DRE;
       }
+
       if (usuario.idOrigem === UsuarioOrigemConstants.UE) {
         const unidadeEscolar = await unidadeEscolarDao.buscarPorCodigo(usuario.origem_chave);
-        if (unidadeEscolar) {
-          usuario.idOrigemDetalhe = unidadeEscolar.id;
-        } else {
+
+        if (!unidadeEscolar) {
           usuario.classeResultado = 'danger';
           usuario.mensagemResultado = `UE inválida.`;
           continue;
         }
+
+        usuario.idOrigemDetalhe = unidadeEscolar.id;
+        idsUesSet.add(unidadeEscolar.id);
+
         switch (usuario.cargo_ue) {
           case 'FT':
             usuario.idUsuarioCargo = UsuarioCargoConstants.FISCAL_TITULAR;
@@ -193,6 +195,7 @@ async function importar(req, res) {
             usuario.mensagemResultado = `Cargo inválido.`;
             continue;
         }
+
         if (['FT', 'FS'].includes(usuario.cargo_ue) && !usuario.url_nomeacao) {
           usuario.classeResultado = 'danger';
           usuario.mensagemResultado = `URL nomeação inválida.`;
@@ -219,13 +222,13 @@ async function importar(req, res) {
             _transaction
           );
         }
-
       } else {
         if (emailsComVinculoSet.has(usuario.email)) {
           usuario.classeResultado = 'danger';
           usuario.mensagemResultado = 'Usuário vinculado a um contrato ativo.';
           continue;
         }
+
         usuario.classeResultado = 'success';
         usuario.mensagemResultado = isConfirmar ? 'Cadastrado com sucesso.' : 'Usuário novo. Será cadastrado.';
 
@@ -243,16 +246,6 @@ async function importar(req, res) {
           );
         }
       }
-    }
-
-    // Coleta e-mails válidos para o processo de sincronização
-    const emailsValidos = usuarioList
-      .filter(u => u.classeResultado !== 'danger')
-      .map(u => u.email);
-
-    // Se for confirmação, desativa quem não está na lista ANTES de checar cobertura
-    if (isConfirmar) {
-      await dao.desativarNaoListados(emailsValidos, _transaction);
     }
 
     // Validação de cobertura a partir da lista importada (usuarioList):
@@ -295,17 +288,30 @@ async function importar(req, res) {
       );
     }
 
+    // Ao final da confirmação, desativa todos os demais usuários das UEs listadas
+    // que não constam na tabela importada.
+    const idsUes = Array.from(idsUesSet);
+    if (isConfirmar && idsUes.length > 0) {
+      const emailsManterUe = Array.from(
+        new Set(
+          usuarioList
+            .filter(u => u.email && u.classeResultado !== 'danger')
+            .map(u => String(u.email).trim().toLowerCase())
+        )
+      );
+
+      await dao.desativarUsuariosUeNaoListados(idsUes, emailsManterUe, _transaction);
+    }
+
     usuarioList.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
 
     await ctrl.finalizarTransaction(isConfirmar, _transaction);
     await ctrl.gerarRetornoOk(res, usuarioList);
 
   } catch (error) {
-    console.log(error)
     await ctrl.finalizarTransaction(false, _transaction);
     await ctrl.gerarRetornoErro(res, typeof error === 'string' ? error : null);
   }
-
 }
 
 async function buscarOrigemDetalheListagem(userData) {

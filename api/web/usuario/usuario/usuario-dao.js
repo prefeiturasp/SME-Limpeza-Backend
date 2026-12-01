@@ -407,6 +407,26 @@ class UsuarioDao extends GenericDao {
     return this.query(sql, [emails], _transaction);
   }
 
+  desativarUsuariosUeNaoListados(idsUes, emails, _transaction) {
+
+    const sql = `
+      update usuario
+      set id_usuario_status = 3 -- Inativo
+      where id_usuario_status = 1 -- Ativo
+        and id_origem_detalhe = any($1::int[])
+        and id_usuario_cargo in (
+          select id_usuario_cargo
+          from usuario_cargo
+          where id_usuario_origem = 3 -- UE
+        )
+        and not (unaccent(lower(email)) = any(
+          select unaccent(lower(trim(e))) from unnest($2::text[]) e
+        ))
+    `;
+
+    return this.query(sql, [idsUes, emails || []], _transaction);
+  }
+
   buscarUsuariosPrestadoresPorContratoAtivoUE(idUnidadeEscolar) {
     const sql = `
       SELECT DISTINCT u.email
